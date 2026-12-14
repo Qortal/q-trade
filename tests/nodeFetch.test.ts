@@ -51,6 +51,10 @@ const AT = "/at/AXTo5eajMkciHwNoxat7kCT399Qiq2f7Yv";
 const LOCAL = { isUsingGateway: false, timeoutMs: 50 };
 
 describe("nodeBases", () => {
+  it("names the public node once", () => {
+    assert.equal(PUBLIC_NODE, "https://appnode.qortal.org");
+  });
+
   it("tries the node serving the app, then the public node", () => {
     assert.deepEqual(nodeBases(false), ["", PUBLIC_NODE]);
   });

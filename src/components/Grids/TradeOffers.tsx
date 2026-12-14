@@ -67,7 +67,7 @@ import type {
   ListedOffer,
   TradeData,
 } from "../../utils/tradeBacking";
-import { readFromNode } from "../../utils/nodeFetch";
+import { PUBLIC_NODE_HOST, readFromNode } from "../../utils/nodeFetch";
 
 const copyToClipboard = (text: string) => {
   navigator.clipboard.writeText(text);
@@ -488,7 +488,7 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     let socketTimeout: any;
     let socketLink;
     if (isUsingGateway) {
-      socketLink = `wss://appnode.qortal.org/websockets/crosschain/tradepresence`;
+      socketLink = `wss://${PUBLIC_NODE_HOST}/websockets/crosschain/tradepresence`;
     } else {
       socketLink = `${
         window.location.protocol === "https:" ? "wss:" : "ws:"
@@ -533,7 +533,7 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
 
     let socketLink;
     if (isUsingGateway) {
-      socketLink = `wss://appnode.qortal.org/websockets/crosschain/tradeoffers?foreignBlockchain=${selectedCoin}&includeHistoric=true`;
+      socketLink = `wss://${PUBLIC_NODE_HOST}/websockets/crosschain/tradeoffers?foreignBlockchain=${selectedCoin}&includeHistoric=true`;
     } else {
       socketLink = `${
         window.location.protocol === "https:" ? "wss:" : "ws:"

@@ -3,8 +3,12 @@
  * with a time limit on each request.
  */
 
-/** The public node the order book falls back to, and the only one on a gateway. */
-export const PUBLIC_NODE = "https://appnode.qortal.org";
+/**
+ * The public node the order book falls back to, and the only one it uses on a
+ * gateway. Its HTTP base and its websocket URLs are both built from this host.
+ */
+export const PUBLIC_NODE_HOST = "appnode.qortal.org";
+export const PUBLIC_NODE = `https://${PUBLIC_NODE_HOST}`;
 
 /**
  * Where to read Core's API, in order. The relative base is the node serving
