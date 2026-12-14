@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   covers,
+  describeHiddenOffers,
   isOfferBacked,
   isTimeoutLongEnough,
   MIN_TRADE_TIMEOUT_MINUTES,
@@ -38,8 +39,9 @@ const BACKED_LTC_OFFER = {
   foreignBlockchain: "LITECOIN",
 };
 
-// An old offer whose AT has spent some of the amount on execution fees.
-const FEE_SHORT_LTC_OFFER = {
+// An old offer whose AT has spent part of the amount on execution fees, so
+// it holds less than it offers.
+const FEES_SPENT_LTC_OFFER = {
   qortalAtAddress: "AcneeYEa5BBXHry3vCk1jS3HiuXxxZeiHu",
   qortAmount: "130.00000000",
   qortBalance: "129.50963453",
@@ -93,8 +95,8 @@ describe("isOfferBacked", () => {
     assert.equal(isOfferBacked(BACKED_LTC_OFFER), true);
   });
 
-  it("hides an offer short only by AT fees", () => {
-    assert.equal(isOfferBacked(FEE_SHORT_LTC_OFFER), false);
+  it("hides an offer whose AT spent part of the amount on fees", () => {
+    assert.equal(isOfferBacked(FEES_SPENT_LTC_OFFER), false);
   });
 
   it("needs the fees of two AT rounds on top of the amount", () => {
@@ -146,17 +148,79 @@ describe("whyOfferIsHidden", () => {
     );
   });
 
-  it("hides an offer until its balance and timeout are known", () => {
-    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, qortBalance: undefined }), "unchecked");
-    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, tradeTimeout: undefined }), "unchecked");
-    assert.equal(whyOfferIsHidden(null), "unchecked");
+  it("hides an offer until its balance and its timeout are known", () => {
+    assert.equal(
+      whyOfferIsHidden({ ...BACKED_LTC_OFFER, qortBalance: undefined }),
+      "balanceUnknown"
+    );
+    assert.equal(
+      whyOfferIsHidden({ ...BACKED_LTC_OFFER, tradeTimeout: undefined }),
+      "timeoutUnknown"
+    );
   });
 
-  it("hides the fake LTC offers and offers short only by AT fees", () => {
-    for (const offer of FAKE_LTC_OFFERS) {
-      assert.equal(whyOfferIsHidden(offer), "unbacked", offer.qortalAtAddress);
+  it("hides an offer whose amount isn't valid", () => {
+    for (const qortAmount of [undefined, "0.00000000", "abc"]) {
+      assert.equal(
+        whyOfferIsHidden({ ...BACKED_LTC_OFFER, qortAmount }),
+        "invalidAmount",
+        String(qortAmount)
+      );
     }
-    assert.equal(whyOfferIsHidden({ ...FEE_SHORT_LTC_OFFER, tradeTimeout: 120 }), "unbacked");
+    assert.equal(whyOfferIsHidden(null), "invalidAmount");
+  });
+
+  it("tells an AT that holds less than it offers from one short only of the fees", () => {
+    for (const offer of FAKE_LTC_OFFERS) {
+      assert.equal(whyOfferIsHidden(offer), "underfunded", offer.qortalAtAddress);
+      // Known to be short even before its timeout is known.
+      assert.equal(
+        whyOfferIsHidden({ ...offer, tradeTimeout: undefined }),
+        "underfunded",
+        offer.qortalAtAddress
+      );
+    }
+    assert.equal(
+      whyOfferIsHidden({ ...FEES_SPENT_LTC_OFFER, tradeTimeout: 120 }),
+      "underfunded"
+    );
+    // Holds the amount, but not the 0.00001 QORT the two AT rounds need.
+    for (const qortBalance of ["1.00000000", "1.00000999"]) {
+      assert.equal(
+        whyOfferIsHidden({ qortAmount: "1.00000000", qortBalance, tradeTimeout: 60 }),
+        "feeShort",
+        qortBalance
+      );
+    }
+    assert.equal(
+      whyOfferIsHidden({ qortAmount: "1.00000000", qortBalance: "1.00001000", tradeTimeout: 60 }),
+      null
+    );
+  });
+});
+
+describe("describeHiddenOffers", () => {
+  it("says nothing when no offer is hidden", () => {
+    assert.equal(describeHiddenOffers({}), "");
+    assert.equal(describeHiddenOffers({ underfunded: 0 }), "");
+  });
+
+  it("gives one sentence per reason, true for every offer it counts", () => {
+    assert.equal(
+      describeHiddenOffers({ underfunded: 6 }),
+      "6 offers are hidden: their trade ATs don't hold the QORT they offer."
+    );
+    assert.equal(
+      describeHiddenOffers({ balanceUnknown: 1, shortTimeout: 2, feeShort: 1 }),
+      "1 offer is hidden: its trade AT holds the QORT it offers but not the AT fees to finish the trade. " +
+        "2 offers are hidden: their trade timeouts are under 60 minutes, too short for a safe trade. " +
+        "1 offer is hidden: its balance isn't checked yet."
+    );
+    assert.equal(
+      describeHiddenOffers({ timeoutUnknown: 1, invalidAmount: 2 }),
+      "2 offers are hidden: their QORT amounts aren't valid. " +
+        "1 offer is hidden: its trade timeout isn't known."
+    );
   });
 });
 
@@ -193,6 +257,13 @@ describe("whyOfferCannotBeBought", () => {
     assert.equal(
       check({ ...BACKED_LTC_OFFER, qortBalance: undefined }),
       "its trade AT's balance is unknown"
+    );
+  });
+
+  it("refuses an AT that holds the amount but not the AT fees", () => {
+    assert.equal(
+      check({ ...BACKED_LTC_OFFER, qortBalance: "20.00000999" }),
+      "its trade AT holds the QORT it offers but not the AT fees to finish the trade"
     );
   });
 
@@ -281,5 +352,17 @@ describe("whyOfferCannotBeBought", () => {
         JSON.stringify(change)
       );
     }
+  });
+
+  it("counts a timeout the listed offer didn't have as a change of terms", () => {
+    assert.equal(
+      whyOfferCannotBeBought(
+        { ...listed, tradeTimeout: undefined },
+        ok(BACKED_LTC_OFFER),
+        ok(at),
+        "LITECOIN"
+      ),
+      "its terms changed"
+    );
   });
 });

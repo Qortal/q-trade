@@ -84,24 +84,83 @@ export const MIN_TRADE_TIMEOUT_MINUTES = 60;
 export const isTimeoutLongEnough = (tradeTimeout: unknown) =>
   typeof tradeTimeout === "number" && tradeTimeout >= MIN_TRADE_TIMEOUT_MINUTES;
 
-export type HiddenReason = "shortTimeout" | "unchecked" | "unbacked";
+/** Why the order book hides an offer. */
+export type HiddenReason =
+  | "shortTimeout"
+  | "invalidAmount"
+  | "balanceUnknown"
+  | "timeoutUnknown"
+  | "underfunded"
+  | "feeShort";
+
+/** An offer's amounts and trade timeout, as far as they are known. */
+export interface OfferTerms extends OfferAmounts {
+  tradeTimeout?: unknown;
+}
 
 /**
- * Why the order book hides an offer, or null when it shows it. An offer whose
- * balance or trade timeout isn't known yet stays hidden until it is.
+ * Why the order book hides an offer, or null when it shows it, from the two
+ * rules above (`isTimeoutLongEnough`, `isOfferBacked`). The reason returned
+ * is always true of the offer, so the note under the order book can say it.
+ * An offer whose balance or trade timeout isn't known yet stays hidden until
+ * it is.
  */
 export const whyOfferIsHidden = (
-  offer: (OfferAmounts & { tradeTimeout?: unknown }) | null | undefined
+  offer: OfferTerms | null | undefined
 ): HiddenReason | null => {
   const tradeTimeout = offer?.tradeTimeout;
   if (typeof tradeTimeout === "number" && !isTimeoutLongEnough(tradeTimeout)) {
     return "shortTimeout";
   }
-  if (typeof tradeTimeout !== "number" || toUnits(offer?.qortBalance) === null) {
-    return "unchecked";
-  }
-  return isOfferBacked(offer) ? null : "unbacked";
+  const amount = toUnits(offer?.qortAmount);
+  if (amount === null || amount <= 0n) return "invalidAmount";
+  const balance = toUnits(offer?.qortBalance);
+  if (balance === null) return "balanceUnknown";
+  if (!isOfferBacked(offer)) return balance < amount ? "underfunded" : "feeShort";
+  if (typeof tradeTimeout !== "number") return "timeoutUnknown";
+  return null;
 };
+
+// Each reason in the note under the order book: [one offer, several offers].
+const HIDDEN_OFFER_NOTES: Record<HiddenReason, [string, string]> = {
+  underfunded: [
+    "its trade AT doesn't hold the QORT it offers",
+    "their trade ATs don't hold the QORT they offer",
+  ],
+  feeShort: [
+    "its trade AT holds the QORT it offers but not the AT fees to finish the trade",
+    "their trade ATs hold the QORT they offer but not the AT fees to finish the trade",
+  ],
+  shortTimeout: [
+    `its trade timeout is under ${MIN_TRADE_TIMEOUT_MINUTES} minutes, too short for a safe trade`,
+    `their trade timeouts are under ${MIN_TRADE_TIMEOUT_MINUTES} minutes, too short for a safe trade`,
+  ],
+  invalidAmount: [
+    "its QORT amount isn't valid",
+    "their QORT amounts aren't valid",
+  ],
+  balanceUnknown: [
+    "its balance isn't checked yet",
+    "their balances aren't checked yet",
+  ],
+  timeoutUnknown: [
+    "its trade timeout isn't known",
+    "their trade timeouts aren't known",
+  ],
+};
+
+/** The note under the order book: how many offers are hidden, and why. */
+export const describeHiddenOffers = (
+  counts: Partial<Record<HiddenReason, number>>
+): string =>
+  (Object.keys(HIDDEN_OFFER_NOTES) as HiddenReason[])
+    .filter((reason) => (counts[reason] ?? 0) > 0)
+    .map((reason) =>
+      counts[reason] === 1
+        ? `1 offer is hidden: ${HIDDEN_OFFER_NOTES[reason][0]}.`
+        : `${counts[reason]} offers are hidden: ${HIDDEN_OFFER_NOTES[reason][1]}.`
+    )
+    .join(" ");
 
 /** An offer as the order book lists it. */
 export interface ListedOffer {
@@ -131,11 +190,23 @@ export interface AtData {
   isFrozen?: boolean;
 }
 
+// What the buy dialog says for each reason the order book hides an offer.
+const BUY_REFUSALS: Record<HiddenReason, (trade: TradeData) => string> = {
+  shortTimeout: (trade) =>
+    `its trade timeout is only ${trade.tradeTimeout} minutes (a safe trade needs ${MIN_TRADE_TIMEOUT_MINUTES} or more)`,
+  invalidAmount: () => "its QORT amount isn't valid",
+  balanceUnknown: () => "its trade AT's balance is unknown",
+  timeoutUnknown: () => "its trade timeout is unknown",
+  underfunded: (trade) => `its trade AT holds only ${trade.qortBalance} QORT`,
+  feeShort: () =>
+    "its trade AT holds the QORT it offers but not the AT fees to finish the trade",
+};
+
 /**
  * Why an offer the user picked can't be bought, judged on the node's answers
  * to GET /crosschain/trade/{atAddress} and GET /at/{atAddress} just now, or
- * null when it can be. Follows Core's `TradeBacking.currentOffer()`, and
- * refuses a trade timeout under `MIN_TRADE_TIMEOUT_MINUTES`.
+ * null when it can be. Follows Core's `TradeBacking.currentOffer()`, then
+ * applies the order book's own rules (`whyOfferIsHidden`) to the answers.
  */
 export const whyOfferCannotBeBought = (
   listed: ListedOffer,
@@ -175,20 +246,10 @@ export const whyOfferCannotBeBought = (
     foreignAmount <= 0n ||
     qortAmount !== toUnits(listed.qortAmount) ||
     foreignAmount !== toUnits(listed.foreignAmount) ||
-    (listed.tradeTimeout !== undefined &&
-      trade.tradeTimeout !== listed.tradeTimeout)
+    trade.tradeTimeout !== listed.tradeTimeout
   ) {
     return "its terms changed";
   }
-  if (!isTimeoutLongEnough(trade.tradeTimeout)) {
-    return typeof trade.tradeTimeout === "number"
-      ? `its trade timeout is only ${trade.tradeTimeout} minutes (a safe trade needs ${MIN_TRADE_TIMEOUT_MINUTES} or more)`
-      : "its trade timeout is unknown";
-  }
-  if (!isOfferBacked(trade)) {
-    return toUnits(trade.qortBalance) === null
-      ? "its trade AT's balance is unknown"
-      : `its trade AT holds only ${trade.qortBalance} QORT`;
-  }
-  return null;
+  const hidden = whyOfferIsHidden(trade);
+  return hidden ? BUY_REFUSALS[hidden](trade) : null;
 };

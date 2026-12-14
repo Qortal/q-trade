@@ -56,13 +56,14 @@ import CloseIcon from "@mui/icons-material/Close";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import moment from "moment";
 import {
-  MIN_TRADE_TIMEOUT_MINUTES,
+  describeHiddenOffers,
   toUnits,
   whyOfferCannotBeBought,
   whyOfferIsHidden,
 } from "../../utils/tradeBacking";
 import type {
   AtData,
+  HiddenReason,
   ListedOffer,
   TradeData,
 } from "../../utils/tradeBacking";
@@ -157,38 +158,23 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
   // and its trade timeout is at least 60 minutes. The offers websocket sends
   // no qortBalance, so an offer stays hidden until its balance is known: a
   // fake offer's AT holds a fraction of what it advertises. Hidden offers are
-  // counted for the note under the grid.
+  // counted by reason for the note under the grid.
   const { offersWithinQortBalance, hiddenOffers } = useMemo(() => {
     const shown: typeof offers = [];
-    const hidden = { shortTimeout: 0, unchecked: 0, unbacked: 0 };
+    const hidden: Partial<Record<HiddenReason, number>> = {};
     for (const item of offers) {
       const reason = whyOfferIsHidden({
         qortAmount: item?.qortAmount,
         qortBalance: offerBalances[item?.qortalAtAddress] ?? item?.qortBalance,
         tradeTimeout: item?.tradeTimeout,
       });
-      if (reason) hidden[reason] += 1;
+      if (reason) hidden[reason] = (hidden[reason] ?? 0) + 1;
       else shown.push(item);
     }
     return { offersWithinQortBalance: shown, hiddenOffers: hidden };
   }, [offers, offerBalances]);
 
-  const hiddenOffersNote = [
-    hiddenOffers.unbacked === 1 &&
-      "1 offer is hidden: its trade AT doesn't hold the QORT it offers.",
-    hiddenOffers.unbacked > 1 &&
-      `${hiddenOffers.unbacked} offers are hidden: their trade ATs don't hold the QORT they offer.`,
-    hiddenOffers.shortTimeout === 1 &&
-      `1 offer is hidden: its trade timeout is under ${MIN_TRADE_TIMEOUT_MINUTES} minutes, too short for a safe trade.`,
-    hiddenOffers.shortTimeout > 1 &&
-      `${hiddenOffers.shortTimeout} offers are hidden: their trade timeouts are under ${MIN_TRADE_TIMEOUT_MINUTES} minutes, too short for a safe trade.`,
-    hiddenOffers.unchecked === 1 &&
-      "1 offer is hidden until its balance is checked.",
-    hiddenOffers.unchecked > 1 &&
-      `${hiddenOffers.unchecked} offers are hidden until their balances are checked.`,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const hiddenOffersNote = describeHiddenOffers(hiddenOffers);
 
   const offersWithoutOngoing = useMemo(() => {
     return offersWithinQortBalance.filter(
@@ -556,7 +542,7 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
           byAddress.set(trade.qortalAtAddress, trade);
         }
       }
-      const unchecked: string[] = [];
+      const balanceUnknown: string[] = [];
       for (const trade of JSON.parse(e.data) || []) {
         if (trade?.foreignBlockchain === selectedCoin) {
           if (trade?.mode !== "OFFERING") {
@@ -568,7 +554,7 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
           const existing = byAddress.get(trade.qortalAtAddress);
           byAddress.set(trade.qortalAtAddress, { ...existing, ...trade });
           if (existing?.qortBalance === undefined) {
-            unchecked.push(trade.qortalAtAddress);
+            balanceUnknown.push(trade.qortalAtAddress);
           }
         }
       }
@@ -578,8 +564,8 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       // A new offer arrives without its balance and stays hidden until it has
       // one, so look it up. A big batch, like the first message, waits for the
       // REST snapshot instead.
-      if (unchecked.length > 0 && unchecked.length <= 10) {
-        lookUpOfferBalances(unchecked);
+      if (balanceUnknown.length > 0 && balanceUnknown.length <= 10) {
+        lookUpOfferBalances(balanceUnknown);
       }
     };
     socketRef.current.onclose = (event) => {
