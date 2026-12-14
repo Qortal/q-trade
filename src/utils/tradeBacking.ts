@@ -145,8 +145,8 @@ const HIDDEN_OFFER_NOTES: Record<HiddenReason, [string, string]> = {
     "their QORT amounts aren't valid",
   ],
   balanceUnknown: [
-    "its balance isn't checked yet",
-    "their balances aren't checked yet",
+    "its balance isn't known yet",
+    "their balances aren't known yet",
   ],
   timeoutUnknown: [
     "its trade timeout isn't known",
@@ -219,9 +219,11 @@ export const whyOfferCannotBeBought = (
   atRead: NodeRead<AtData>,
   foreignBlockchain: string
 ): string | null => {
-  // A node that answers that the AT doesn't exist isn't a node that's down.
+  // Core answers both reads from `ATRepository.fromATAddress()`, so either one
+  // saying the AT doesn't exist means the node has no AT at this address. A
+  // stopped AT is still found, and gets its own reason below.
   if (tradeRead.status === "notFound" || atRead.status === "notFound") {
-    return "its trade AT wasn't found on the node";
+    return "its trade AT doesn't exist on the node";
   }
   if (tradeRead.status !== "ok" || atRead.status !== "ok") {
     return "it couldn't be checked on the node";

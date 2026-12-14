@@ -215,7 +215,7 @@ describe("describeHiddenOffers", () => {
       describeHiddenOffers({ balanceUnknown: 1, shortTimeout: 2, feeShort: 1 }),
       "1 offer is hidden: its trade AT holds the QORT it offers but not the AT fees to finish the trade. " +
         "2 offers are hidden: their trade timeouts are under 60 minutes, too short for a safe trade. " +
-        "1 offer is hidden: its balance isn't checked yet."
+        "1 offer is hidden: its balance isn't known yet."
     );
     assert.equal(
       describeHiddenOffers({ timeoutUnknown: 1, invalidAmount: 2 }),
@@ -276,7 +276,7 @@ describe("whyOfferCannotBeBought", () => {
     ] as const) {
       assert.equal(
         whyOfferCannotBeBought(listed, trade, atRead, "LITECOIN"),
-        "its trade AT wasn't found on the node"
+        "its trade AT doesn't exist on the node"
       );
     }
   });
