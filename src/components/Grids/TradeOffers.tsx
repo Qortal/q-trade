@@ -15,7 +15,7 @@ import {
 } from "ag-grid-community";
 import "ag-grid-community/styles/ag-grid.css";
 import "ag-grid-community/styles/ag-theme-alpine.css";
-import InfoOutlineIcon from '@mui/icons-material/InfoOutline';
+import InfoOutlineIcon from '@mui/icons-material/InfoOutlined';
 import {
   Alert,
   Box,
@@ -58,6 +58,31 @@ import moment from "moment";
 
 const copyToClipboard = (text: string) => {
   navigator.clipboard.writeText(text);
+};
+
+// Qortal returns balances as strings, and the trade offers websocket omits
+// fields the REST endpoint provides. Only treat a value as a real number when
+// it is present and parses cleanly -- Number(null) === 0 would otherwise look
+// like a genuine zero balance.
+const toFiniteNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+// The websocket feed sends `foreignAmount`; the REST endpoint sends
+// `expectedForeignAmount`. Resolve whichever is present.
+const getForeignAmount = (offer: any): number | null => {
+  return (
+    toFiniteNumber(offer?.foreignAmount) ??
+    toFiniteNumber(offer?.expectedForeignAmount) ??
+    toFiniteNumber(offer?.expectedBitcoin) ??
+    toFiniteNumber(offer?.btcAmount)
+  );
+};
+
+const getQortAmount = (offer: any): number | null => {
+  return toFiniteNumber(offer?.qortAmount);
 };
 
 interface RowData {
@@ -105,11 +130,41 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     message: messageInfo,
   } = useModal();
 
+  // qortBalance per AT address, sourced from the REST tradeoffers endpoint
+  // (the websocket feed does not include it).
+  const [offerBalances, setOfferBalances] = useState<Record<string, string>>({});
+
+  // Hide offers that cannot be filled: the trade's own qortBalance must be
+  // strictly greater than its qortAmount. Offers whose balance is unknown are
+  // kept, so a missing field never blanks the whole grid.
+  const offersWithinQortBalance = useMemo(() => {
+    return offers.filter((item) => {
+      const rawBalance =
+        item?.qortBalance ?? offerBalances[item?.qortalAtAddress];
+      const offerBalance = toFiniteNumber(rawBalance);
+      const offerAmount = toFiniteNumber(item?.qortAmount);
+      if (offerBalance === null || offerAmount === null) return true;
+      return offerBalance > offerAmount;
+    });
+  }, [offers, offerBalances]);
+
   const offersWithoutOngoing = useMemo(() => {
-    return offers.filter(
+    return offersWithinQortBalance.filter(
       (item) => !listOfOngoingTradesAts.includes(item.qortalAtAddress)
     );
-  }, [listOfOngoingTradesAts, offers]);
+  }, [listOfOngoingTradesAts, offersWithinQortBalance]);
+
+  // Drop any selections that are no longer visible (e.g. balance changed)
+  useEffect(() => {
+    setSelectedOffers((prev: any[]) => {
+      const next = prev.filter((offer) =>
+        offersWithinQortBalance.some(
+          (item) => item.qortalAtAddress === offer.qortalAtAddress
+        )
+      );
+      return next.length === prev.length ? prev : next;
+    });
+  }, [offersWithinQortBalance]);
   const initiatedFetchPresence = useRef(false);
   const initiatedFetchPresenceSocket = useRef(false);
   const [isShowBuyInProgress, setIsShowBuyInProgress] = useState(null);
@@ -205,8 +260,12 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       },
       {
         headerName: `${getCoinLabel()}/QORT`,
-        valueGetter: (params) =>
-          +params.data.foreignAmount / +params.data.qortAmount,
+        valueGetter: (params) => {
+          const amount = getQortAmount(params.data);
+          const total = getForeignAmount(params.data);
+          if (!amount || !total) return null;
+          return total / amount;
+        },
         sortable: true,
         sort: "asc",
         flex: 1, // Flex makes this column responsive
@@ -215,7 +274,9 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       },
       {
         headerName: `Total ${getCoinLabel()} Value`,
-        field: "foreignAmount",
+        // Resolve via getter rather than `field`: the websocket feed sends
+        // foreignAmount while the REST endpoint sends expectedForeignAmount.
+        valueGetter: (params) => getForeignAmount(params.data),
         flex: 1, // Flex makes this column responsive
         minWidth: 150, // Ensure it doesn't shrink too much
         resizable: true,
@@ -336,6 +397,9 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       }
     }
 
+    // Only offers with a live trade presence are genuine, still-active orders.
+    // This is the original activity rule and must stay strict: offers without
+    // presence data are stale ATs that can no longer be filled.
     const filterOffersUsingTradePresence = (offeringTrade: any) => {
       return offeringTrade.tradePresenceExpiry > Date.now();
     };
@@ -410,10 +474,13 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       if (event.reason === "forced") {
         return;
       }
+      socketPresenceRef.current = null;
       restartTradePresenceWebSocket();
     };
     socketPresenceRef.current.onerror = (e) => {
       clearTimeout(socketTimeout);
+      // Release the reference so a retry can actually reconnect.
+      socketPresenceRef.current = null;
       restartTradePresenceWebSocket();
     };
     const pingSocket = () => {
@@ -439,27 +506,36 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       setTimeout(pingSocket, 50);
     };
     socketRef.current.onmessage = (e) => {
-      offeringTrades.current = [
-        ...offeringTrades.current?.filter(
-          (coin) => coin?.foreignBlockchain === selectedCoin
-        ),
-        ...JSON.parse(e.data)?.filter(
-          (coin) => coin?.foreignBlockchain === selectedCoin
-        ),
-      ];
+      // Merge by AT address instead of concatenating: the REST snapshot also
+      // populates offeringTrades, and blind concatenation duplicates every row.
+      const byAddress = new Map<string, any>();
+      for (const trade of offeringTrades.current || []) {
+        if (trade?.foreignBlockchain === selectedCoin) {
+          byAddress.set(trade.qortalAtAddress, trade);
+        }
+      }
+      for (const trade of JSON.parse(e.data) || []) {
+        if (trade?.foreignBlockchain === selectedCoin) {
+          const existing = byAddress.get(trade.qortalAtAddress);
+          byAddress.set(trade.qortalAtAddress, { ...existing, ...trade });
+        }
+      }
+      offeringTrades.current = Array.from(byAddress.values());
       restarted = false;
       processOffersWithPresence();
     };
     socketRef.current.onclose = (event) => {
       clearTimeout(socketTimeout);
+      socketRef.current = null;
       if (event.reason === "forced") {
         return;
       }
       restartTradeOffersWebSocket();
-      socketRef.current = null;
     };
     socketRef.current.onerror = (e) => {
       clearTimeout(socketTimeout);
+      // Release the reference so a retry can actually reconnect.
+      socketRef.current = null;
     };
     const pingSocket = () => {
       socketRef.current.send("ping");
@@ -503,9 +579,78 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     };
   }, [isUsingGateway, selectedCoin]);
 
+  // The tradeoffers websocket payload omits qortBalance and presence expiry,
+  // so pull the authoritative snapshot from the REST endpoint. This also keeps
+  // the market usable if the websocket cannot connect at all.
+  useEffect(() => {
+    if (isUsingGateway === null) return;
+    if (!selectedCoin) return;
+    let cancelled = false;
+    let interval: any;
+
+    const fetchOffersSnapshot = async () => {
+      // Prefer the local/custom node, but fall back to the public gateway: when
+      // running the dev server the relative URL does not resolve to a node.
+      const bases = isUsingGateway
+        ? ["https://appnode.qortal.org"]
+        : ["", "https://appnode.qortal.org"];
+
+      for (const base of bases) {
+        try {
+          const response = await fetch(
+            `${base}/crosschain/tradeoffers?foreignBlockchain=${selectedCoin}`
+          );
+          if (!response.ok) continue;
+          const data = await response.json();
+          if (cancelled || !Array.isArray(data)) return;
+
+          setOfferBalances(() => {
+            const balances: Record<string, string> = {};
+            data.forEach((offer: any) => {
+              if (offer?.qortalAtAddress) {
+                balances[offer.qortalAtAddress] = offer.qortBalance;
+              }
+            });
+            return balances;
+          });
+
+          // The REST payload calls the foreign total expectedForeignAmount,
+          // while the grid and websocket feed use foreignAmount. It also
+          // exposes the presence expiry as creatorPresenceExpiry, which maps
+          // onto the tradePresenceExpiry the activity filter reads.
+          const normalized = data
+            .filter((offer: any) => offer?.foreignBlockchain === selectedCoin)
+            .map((offer: any) => ({
+              ...offer,
+              foreignAmount:
+                offer?.foreignAmount ?? offer?.expectedForeignAmount,
+              tradePresenceExpiry:
+                offer?.tradePresenceExpiry ?? offer?.creatorPresenceExpiry,
+            }));
+
+          offeringTrades.current = normalized;
+          // Go through the presence pipeline rather than setOffers directly:
+          // only that path applies the active-order filtering.
+          processOffersWithPresence();
+          return;
+        } catch (error) {
+          // Try the next base.
+        }
+      }
+    };
+
+    fetchOffersSnapshot();
+    interval = setInterval(fetchOffersSnapshot, 60000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isUsingGateway, selectedCoin]);
+
   const selectedTotalLTC = useMemo(() => {
     return selectedOffers.reduce((acc: number, curr: any) => {
-      return acc + (+curr.foreignAmount || 0); // Ensure qortAmount is defined
+      return acc + (getForeignAmount(curr) || 0);
     }, 0);
   }, [selectedOffers]);
 
@@ -629,9 +774,9 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
   };
 
   const updateGridData = (newData: any) => {
-    if (gridRef.current) {
-      setOffers(newData);
-    }
+    // Don't gate on gridRef: the grid may not have mounted yet, and dropping
+    // the first payload leaves the market empty.
+    setOffers(newData);
   };
 
   const getRowId = useCallback(function (params: any) {
@@ -965,9 +1110,10 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
             }}
           >
             <Typography variant="subtitle1">
-          Buy {openShowOfferDetails?.qortAmount} QORT @ {openShowOfferDetails?.foreignAmount} {getCoinLabel()}
-        </Typography>
-       
+              {`Buy ${getQortAmount(openShowOfferDetails)} QORT @ ${getForeignAmount(
+                openShowOfferDetails
+              )} ${getCoinLabel() || ""}`}
+            </Typography>
           </DialogTitle>
           <IconButton
           aria-label="close"
@@ -978,9 +1124,9 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
         </IconButton>
           <DialogContent dividers sx={{ borderColor: "#333" }}>
         <TradeRow enableSlice enableCopy label="Seller" value={openShowOfferDetails?.qortalCreator} extra={qortalNames[openShowOfferDetails?.qortalCreator]} />
-        <TradeRow label="Amount" value={`${openShowOfferDetails?.qortAmount} QORT`} />
-        <TradeRow label="Total" value={`${openShowOfferDetails?.foreignAmount} ${getCoinLabel()}`} />
-        <TradeRow label="Price" value={`${+openShowOfferDetails?.foreignAmount / +openShowOfferDetails?.qortAmount } ${getCoinLabel()}/QORT`} />
+        <TradeRow label="Amount" value={`${getQortAmount(openShowOfferDetails)} QORT`} />
+        <TradeRow label="Total" value={`${getForeignAmount(openShowOfferDetails)} ${getCoinLabel()}`} />
+        <TradeRow label="Price" value={`${getForeignAmount(openShowOfferDetails) / getQortAmount(openShowOfferDetails)} ${getCoinLabel()}/QORT`} />
         <TradeRow enableSlice enableCopy label="AT Address" value={openShowOfferDetails?.qortalAtAddress} />
       </DialogContent>
           <DialogActions
