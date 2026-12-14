@@ -61,6 +61,12 @@ import {
   whyOfferCannotBeBought,
   whyOfferIsHidden,
 } from "../../utils/tradeBacking";
+import type {
+  AtData,
+  ListedOffer,
+  TradeData,
+} from "../../utils/tradeBacking";
+import { readFromNode } from "../../utils/nodeFetch";
 
 const copyToClipboard = (text: string) => {
   navigator.clipboard.writeText(text);
@@ -91,32 +97,10 @@ const getQortAmount = (offer: any): number | null => {
   return toFiniteNumber(offer?.qortAmount);
 };
 
-// Reads a node API path from the node serving the app, then from the public
-// node, like the offers snapshot. Null when neither answers.
-const getFromNode = async (path: string, isUsingGateway: boolean) => {
-  const bases = isUsingGateway
-    ? ["https://appnode.qortal.org"]
-    : ["", "https://appnode.qortal.org"];
-  for (const base of bases) {
-    try {
-      const response = await fetch(`${base}${path}`, { cache: "no-store" });
-      if (response.ok) return await response.json();
-    } catch (error) {
-      // Try the next node.
-    }
-  }
-  return null;
-};
-
-// An order book row as checked before a buy: a websocket offer, or a REST
-// offer with foreignAmount copied from expectedForeignAmount.
-interface OfferRow {
-  qortalAtAddress?: string;
-  qortAmount?: unknown;
-  foreignAmount?: unknown;
-  expectedForeignAmount?: unknown;
-  tradeTimeout?: number;
-}
+// How long each node gets to answer: a read of one trade or AT, and the
+// offers snapshot (a few hundred offers).
+const READ_TIMEOUT_MS = 5000;
+const SNAPSHOT_TIMEOUT_MS = 15000;
 
 interface RowData {
   amountQORT: number;
@@ -663,54 +647,44 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     let interval: any;
 
     const fetchOffersSnapshot = async () => {
-      // Prefer the local/custom node, but fall back to the public gateway: when
-      // running the dev server the relative URL does not resolve to a node.
-      const bases = isUsingGateway
-        ? ["https://appnode.qortal.org"]
-        : ["", "https://appnode.qortal.org"];
-
-      for (const base of bases) {
-        try {
-          const response = await fetch(
-            `${base}/crosschain/tradeoffers?foreignBlockchain=${selectedCoin}`
-          );
-          if (!response.ok) continue;
-          const data = await response.json();
-          if (cancelled || !Array.isArray(data)) return;
-
-          setOfferBalances(() => {
-            const balances: Record<string, string> = {};
-            data.forEach((offer: any) => {
-              if (offer?.qortalAtAddress) {
-                balances[offer.qortalAtAddress] = offer.qortBalance;
-              }
-            });
-            return balances;
-          });
-
-          // The REST payload calls the foreign total expectedForeignAmount,
-          // while the grid and websocket feed use foreignAmount. It also
-          // exposes the presence expiry as creatorPresenceExpiry, which maps
-          // onto the tradePresenceExpiry the activity filter reads.
-          const normalized = data
-            .filter((offer: any) => offer?.foreignBlockchain === selectedCoin)
-            .map((offer: any) => ({
-              ...offer,
-              foreignAmount:
-                offer?.foreignAmount ?? offer?.expectedForeignAmount,
-              tradePresenceExpiry:
-                offer?.tradePresenceExpiry ?? offer?.creatorPresenceExpiry,
-            }));
-
-          offeringTrades.current = normalized;
-          // Go through the presence pipeline rather than setOffers directly:
-          // only that path applies the active-order filtering.
-          processOffersWithPresence();
-          return;
-        } catch (error) {
-          // Try the next base.
-        }
+      // The node serving the app first, then the public node (nodeBases).
+      const read = await readFromNode<unknown>(
+        `/crosschain/tradeoffers?foreignBlockchain=${selectedCoin}`,
+        { isUsingGateway, timeoutMs: SNAPSHOT_TIMEOUT_MS }
+      );
+      if (cancelled || read.status !== "ok" || !Array.isArray(read.data)) {
+        return;
       }
+      const data = read.data;
+
+      setOfferBalances(() => {
+        const balances: Record<string, string> = {};
+        data.forEach((offer: any) => {
+          if (offer?.qortalAtAddress) {
+            balances[offer.qortalAtAddress] = offer.qortBalance;
+          }
+        });
+        return balances;
+      });
+
+      // The REST payload calls the foreign total expectedForeignAmount,
+      // while the grid and websocket feed use foreignAmount. It also
+      // exposes the presence expiry as creatorPresenceExpiry, which maps
+      // onto the tradePresenceExpiry the activity filter reads.
+      const normalized = data
+        .filter((offer: any) => offer?.foreignBlockchain === selectedCoin)
+        .map((offer: any) => ({
+          ...offer,
+          foreignAmount:
+            offer?.foreignAmount ?? offer?.expectedForeignAmount,
+          tradePresenceExpiry:
+            offer?.tradePresenceExpiry ?? offer?.creatorPresenceExpiry,
+        }));
+
+      offeringTrades.current = normalized;
+      // Go through the presence pipeline rather than setOffers directly:
+      // only that path applies the active-order filtering.
+      processOffersWithPresence();
     };
 
     fetchOffersSnapshot();
@@ -734,15 +708,16 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     const found: Record<string, string> = {};
     await Promise.all(
       atAddresses.map(async (atAddress) => {
-        const trade = await getFromNode(
+        const read = await readFromNode<TradeData>(
           `/crosschain/trade/${encodeURIComponent(atAddress)}`,
-          isUsingGateway
+          { isUsingGateway, timeoutMs: READ_TIMEOUT_MS }
         );
         if (
-          trade?.qortalAtAddress === atAddress &&
-          toUnits(trade?.qortBalance) !== null
+          read.status === "ok" &&
+          read.data?.qortalAtAddress === atAddress &&
+          toUnits(read.data?.qortBalance) !== null
         ) {
-          found[atAddress] = trade.qortBalance;
+          found[atAddress] = String(read.data.qortBalance);
         }
       })
     );
@@ -754,35 +729,29 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
   // Reads every offer again right before buying, as Core's
   // TradeBacking.currentOffer() does: an offer can be taken, changed or
   // underfunded after the list was loaded. Returns the offers that can't be
-  // bought, with the reason.
-  const checkOffersBeforeBuy = async (offersToBuy: OfferRow[]) => {
+  // bought, with the reason. Each read has READ_TIMEOUT_MS per node, so a
+  // node that never answers ends as a refusal instead of an endless wait.
+  const checkOffersBeforeBuy = async (offersToBuy: ListedOffer[]) => {
     const balances: Record<string, string> = {};
-    const refused: { offer: OfferRow; reason: string }[] = [];
+    const refused: { offer: ListedOffer; reason: string }[] = [];
+    const options = { isUsingGateway, timeoutMs: READ_TIMEOUT_MS };
     await Promise.all(
       offersToBuy.map(async (offer) => {
         const atAddress = offer?.qortalAtAddress;
         const path = encodeURIComponent(atAddress);
         const [trade, at] = await Promise.all([
-          getFromNode(`/crosschain/trade/${path}`, isUsingGateway),
-          getFromNode(`/at/${path}`, isUsingGateway),
+          readFromNode<TradeData>(`/crosschain/trade/${path}`, options),
+          readFromNode<AtData>(`/at/${path}`, options),
         ]);
         if (
-          trade?.qortalAtAddress === atAddress &&
-          toUnits(trade?.qortBalance) !== null
+          trade.status === "ok" &&
+          trade.data?.qortalAtAddress === atAddress &&
+          toUnits(trade.data?.qortBalance) !== null
         ) {
-          balances[atAddress] = trade.qortBalance;
+          balances[atAddress] = String(trade.data.qortBalance);
         }
-        const reason = whyOfferCannotBeBought(
-          {
-            qortalAtAddress: atAddress,
-            qortAmount: offer?.qortAmount,
-            foreignAmount: offer?.foreignAmount ?? offer?.expectedForeignAmount,
-            tradeTimeout: offer?.tradeTimeout,
-          },
-          trade,
-          at,
-          selectedCoin
-        );
+        // Rows from the snapshot and the websocket both carry foreignAmount.
+        const reason = whyOfferCannotBeBought(offer, trade, at, selectedCoin);
         if (reason) refused.push({ offer, reason });
       })
     );

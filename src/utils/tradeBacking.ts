@@ -12,6 +12,8 @@
  * and another to redeem it.
  */
 
+import type { NodeRead } from "./nodeFetch";
+
 /** `ciyamAtSettings` in Core's blockchain.json, in units of 0.00000001 QORT. */
 export const AT_FEE_PER_STEP = 1n;
 export const AT_MAX_STEPS_PER_ROUND = 500n;
@@ -130,17 +132,26 @@ export interface AtData {
 }
 
 /**
- * Why an offer the user picked can't be bought, judged on data just read
- * from the node, or null when it can be. Follows Core's
- * `TradeBacking.currentOffer()`, and refuses a trade timeout under
- * `MIN_TRADE_TIMEOUT_MINUTES`.
+ * Why an offer the user picked can't be bought, judged on the node's answers
+ * to GET /crosschain/trade/{atAddress} and GET /at/{atAddress} just now, or
+ * null when it can be. Follows Core's `TradeBacking.currentOffer()`, and
+ * refuses a trade timeout under `MIN_TRADE_TIMEOUT_MINUTES`.
  */
 export const whyOfferCannotBeBought = (
   listed: ListedOffer,
-  trade: TradeData | null | undefined,
-  at: AtData | null | undefined,
+  tradeRead: NodeRead<TradeData>,
+  atRead: NodeRead<AtData>,
   foreignBlockchain: string
 ): string | null => {
+  // A node that answers that the AT doesn't exist isn't a node that's down.
+  if (tradeRead.status === "notFound" || atRead.status === "notFound") {
+    return "its trade AT wasn't found on the node";
+  }
+  if (tradeRead.status !== "ok" || atRead.status !== "ok") {
+    return "it couldn't be checked on the node";
+  }
+  const trade = tradeRead.data;
+  const at = atRead.data;
   if (!trade || !at) return "it couldn't be checked on the node";
   if (
     !listed?.qortalAtAddress ||

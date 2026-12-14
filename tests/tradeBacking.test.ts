@@ -174,35 +174,56 @@ describe("whyOfferCannotBeBought", () => {
     hadFatalError: false,
     isFrozen: false,
   };
+  // The node's answers, as readFromNode gives them.
+  const ok = <T>(data: T) => ({ status: "ok" as const, data });
+  const NOT_FOUND = { status: "notFound" as const };
+  const FAILED = { status: "failed" as const };
+  const check = (trade: object, atData: object = at, coin = "LITECOIN") =>
+    whyOfferCannotBeBought(listed, ok(trade), ok(atData), coin);
 
   it("lets a backed offer through", () => {
-    assert.equal(whyOfferCannotBeBought(listed, BACKED_LTC_OFFER, at, "LITECOIN"), null);
+    assert.equal(check(BACKED_LTC_OFFER), null);
   });
 
   it("refuses an AT that doesn't hold the amount", () => {
-    const trade = { ...BACKED_LTC_OFFER, qortBalance: "0.00999959" };
     assert.equal(
-      whyOfferCannotBeBought(listed, trade, at, "LITECOIN"),
+      check({ ...BACKED_LTC_OFFER, qortBalance: "0.00999959" }),
       "its trade AT holds only 0.00999959 QORT"
     );
-    const noBalance = { ...BACKED_LTC_OFFER, qortBalance: undefined };
     assert.equal(
-      whyOfferCannotBeBought(listed, noBalance, at, "LITECOIN"),
+      check({ ...BACKED_LTC_OFFER, qortBalance: undefined }),
       "its trade AT's balance is unknown"
     );
   });
 
-  it("refuses when the node can't confirm the offer", () => {
+  it("says so when the node doesn't know the AT", () => {
+    for (const [trade, atRead] of [
+      [NOT_FOUND, ok(at)],
+      [ok(BACKED_LTC_OFFER), NOT_FOUND],
+      [NOT_FOUND, FAILED],
+    ] as const) {
+      assert.equal(
+        whyOfferCannotBeBought(listed, trade, atRead, "LITECOIN"),
+        "its trade AT wasn't found on the node"
+      );
+    }
+  });
+
+  it("refuses when the node doesn't answer", () => {
     assert.equal(
-      whyOfferCannotBeBought(listed, null, at, "LITECOIN"),
+      whyOfferCannotBeBought(listed, FAILED, ok(at), "LITECOIN"),
       "it couldn't be checked on the node"
     );
     assert.equal(
-      whyOfferCannotBeBought(listed, BACKED_LTC_OFFER, null, "LITECOIN"),
+      whyOfferCannotBeBought(listed, ok(BACKED_LTC_OFFER), FAILED, "LITECOIN"),
       "it couldn't be checked on the node"
     );
     assert.equal(
-      whyOfferCannotBeBought(listed, { ...BACKED_LTC_OFFER, qortalAtAddress: "AOther" }, at, "LITECOIN"),
+      whyOfferCannotBeBought(listed, ok(null), ok(at), "LITECOIN"),
+      "it couldn't be checked on the node"
+    );
+    assert.equal(
+      check({ ...BACKED_LTC_OFFER, qortalAtAddress: "AOther" }),
       "the node returned a different trade"
     );
   });
@@ -211,8 +232,8 @@ describe("whyOfferCannotBeBought", () => {
     assert.equal(
       whyOfferCannotBeBought(
         { ...listed, tradeTimeout: 5 },
-        { ...BACKED_LTC_OFFER, tradeTimeout: 5 },
-        at,
+        ok({ ...BACKED_LTC_OFFER, tradeTimeout: 5 }),
+        ok(at),
         "LITECOIN"
       ),
       "its trade timeout is only 5 minutes (a safe trade needs 60 or more)"
@@ -220,8 +241,8 @@ describe("whyOfferCannotBeBought", () => {
     assert.equal(
       whyOfferCannotBeBought(
         { ...listed, tradeTimeout: undefined },
-        { ...BACKED_LTC_OFFER, tradeTimeout: undefined },
-        at,
+        ok({ ...BACKED_LTC_OFFER, tradeTimeout: undefined }),
+        ok(at),
         "LITECOIN"
       ),
       "its trade timeout is unknown"
@@ -229,29 +250,22 @@ describe("whyOfferCannotBeBought", () => {
   });
 
   it("refuses an offer that someone took", () => {
-    const trade = { ...BACKED_LTC_OFFER, mode: "TRADING" };
-    assert.equal(whyOfferCannotBeBought(listed, trade, at, "LITECOIN"), "it is no longer on offer");
+    assert.equal(check({ ...BACKED_LTC_OFFER, mode: "TRADING" }), "it is no longer on offer");
   });
 
   it("refuses an offer for another coin", () => {
-    assert.equal(
-      whyOfferCannotBeBought(listed, BACKED_LTC_OFFER, at, "DOGECOIN"),
-      "it isn't an offer for this coin"
-    );
+    assert.equal(check(BACKED_LTC_OFFER, at, "DOGECOIN"), "it isn't an offer for this coin");
   });
 
   it("refuses an AT that has stopped", () => {
     for (const flag of ["isFinished", "hadFatalError", "isFrozen"]) {
       assert.equal(
-        whyOfferCannotBeBought(listed, BACKED_LTC_OFFER, { ...at, [flag]: true }, "LITECOIN"),
+        check(BACKED_LTC_OFFER, { ...at, [flag]: true }),
         "its trade AT has stopped",
         flag
       );
     }
-    assert.equal(
-      whyOfferCannotBeBought(listed, BACKED_LTC_OFFER, { ...at, assetId: 1 }, "LITECOIN"),
-      "its trade AT has stopped"
-    );
+    assert.equal(check(BACKED_LTC_OFFER, { ...at, assetId: 1 }), "its trade AT has stopped");
   });
 
   it("refuses an offer whose terms differ from the list", () => {
@@ -262,7 +276,7 @@ describe("whyOfferCannotBeBought", () => {
       { tradeTimeout: 120 },
     ]) {
       assert.equal(
-        whyOfferCannotBeBought(listed, { ...BACKED_LTC_OFFER, ...change }, at, "LITECOIN"),
+        check({ ...BACKED_LTC_OFFER, ...change }),
         "its terms changed",
         JSON.stringify(change)
       );
