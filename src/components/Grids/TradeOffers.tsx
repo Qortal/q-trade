@@ -98,6 +98,16 @@ const getQortAmount = (offer: any): number | null => {
   return toFiniteNumber(offer?.qortAmount);
 };
 
+// An offer as the buy dialog names it: its amounts, or its trade AT's
+// address when an amount doesn't parse.
+const describeOffer = (offer: ListedOffer, coinLabel: string) => {
+  const qortAmount = getQortAmount(offer);
+  const foreignAmount = getForeignAmount(offer);
+  return qortAmount === null || foreignAmount === null
+    ? `Trade AT ${offer?.qortalAtAddress}`
+    : `${qortAmount} QORT for ${foreignAmount} ${coinLabel}`;
+};
+
 // How long each node gets to answer: a read of one trade or AT, and the
 // offers snapshot (a few hundred offers).
 const READ_TIMEOUT_MS = 5000;
@@ -780,15 +790,14 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
         processOffersWithPresence();
         setIsShowBuyInProgress({
           status: "error",
+          title: "Nothing was bought.",
           message: [
-            `Nothing was bought. ${
+            `${
               refusedOffers.length === 1 ? "This offer" : "These offers"
             } can't be bought:`,
             ...refusedOffers.map(
               ({ offer, reason }) =>
-                `${getQortAmount(offer)} QORT for ${getForeignAmount(
-                  offer
-                )} ${getCoinLabel()}: ${reason}.`
+                `${describeOffer(offer, getCoinLabel() || "")}: ${reason}.`
             ),
           ].join("\n"),
         });
@@ -1113,7 +1122,9 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
                       color: "red",
                     }}
                   />
-                  {` Failed to submit buy order.`}
+                  {` ${
+                    isShowBuyInProgress?.title ?? "Failed to submit buy order."
+                  }`}
                 </Typography>
                 <Spacer height="20px" />
                 <Typography sx={{ whiteSpace: "pre-line" }}>
