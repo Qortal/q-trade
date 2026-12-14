@@ -114,6 +114,26 @@ describe("readFromNode", () => {
     assert.deepEqual(asked, [TRADE]);
   });
 
+  it("moves on after an empty answer to any path but /at/", async () => {
+    // Only GET /at/{atAddress} answers an unknown AT with an empty 204.
+    const OFFERS = "/crosschain/tradeoffers?foreignBlockchain=LITECOIN";
+    const asked = serve({
+      [OFFERS]: new Response(null, { status: 204 }),
+      [PUBLIC_NODE + OFFERS]: json([{ qortalAtAddress: "AXTo5eajMkciHwNoxat7kCT399Qiq2f7Yv" }]),
+    });
+    assert.deepEqual(await readFromNode(OFFERS, LOCAL), {
+      status: "ok",
+      data: [{ qortalAtAddress: "AXTo5eajMkciHwNoxat7kCT399Qiq2f7Yv" }],
+    });
+    assert.deepEqual(asked, [OFFERS, PUBLIC_NODE + OFFERS]);
+
+    serve({
+      [TRADE]: new Response(null, { status: 204 }),
+      [PUBLIC_NODE + TRADE]: new Response(null, { status: 204 }),
+    });
+    assert.deepEqual(await readFromNode(TRADE, LOCAL), { status: "failed" });
+  });
+
   it("moves on after any other error, and fails when none is left", async () => {
     const asked = serve({
       // The dev server answers with its HTML page.

@@ -23,17 +23,23 @@ export type NodeRead<T> =
   | { status: "notFound" }
   | { status: "failed" };
 
-/** Core's ApiError.ADDRESS_UNKNOWN, sent with HTTP 404. */
+/**
+ * Core's `ApiError.ADDRESS_UNKNOWN(124, 404)`, in
+ * src/main/java/org/qortal/api/ApiError.java. `CrossChainResource.getTrade()`
+ * (GET /crosschain/trade/{ataddress}) throws it when
+ * `ATRepository.fromATAddress()` finds no AT at the address.
+ */
 const ADDRESS_UNKNOWN = 124;
 
 /**
  * GETs a Core API path from each node in turn, giving each `timeoutMs` to send
- * its whole answer, and returns the first JSON answer. A node that says the
- * address doesn't exist ends the search as "notFound": GET /crosschain/trade/
+ * its whole answer, and returns the first JSON answer. A node that says the AT
+ * doesn't exist ends the search as "notFound": GET /crosschain/trade/
  * {atAddress} answers 404 with ADDRESS_UNKNOWN, and GET /at/{atAddress} an
- * empty 204. Anything else (no answer in time, a network error, another
- * status, a body that isn't JSON) moves on to the next node, and the read
- * "failed" when none is left.
+ * empty 204 (`AtResource.getByAddress()` returns the null that
+ * `ATRepository.fromATAddress()` gives). Anything else (no answer in time, a
+ * network error, another status, an empty or non-JSON body on another path)
+ * moves on to the next node, and the read "failed" when none is left.
  */
 export const readFromNode = async <T>(
   path: string,
@@ -47,7 +53,9 @@ export const readFromNode = async <T>(
         cache: "no-store",
         signal: controller.signal,
       });
-      if (response.status === 204) return { status: "notFound" };
+      if (response.status === 204 && path.startsWith("/at/")) {
+        return { status: "notFound" };
+      }
       const body = await response.json();
       if (response.ok) return { status: "ok", data: body as T };
       if (response.status === 404 && body?.error === ADDRESS_UNKNOWN) {
