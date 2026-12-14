@@ -1,5 +1,6 @@
 /**
- * Checks that a cross-chain trade offer holds the QORT it advertises.
+ * Checks that a cross-chain trade offer can be bought safely: its AT holds the
+ * QORT it advertises, and its trade timeout leaves the buyer time to redeem.
  *
  * An offer's `qortAmount` is only what the seller wrote into the trade AT.
  * What the buyer can actually receive is the AT's own balance, `qortBalance`.
@@ -66,6 +67,40 @@ export const isOfferBacked = (offer: OfferAmounts | null | undefined) => {
   return amount !== null && balance !== null && covers(balance, amount, OFFER_ROUNDS);
 };
 
+/**
+ * The shortest trade timeout, in minutes, an offer may have. Core's trade bot
+ * won't create an offer with less, but Core 6.1.9 lets a buyer take one. Once
+ * the seller locks the trade, the AT refunds the seller after half the
+ * timeout. With a timeout of a few minutes that comes before the buyer's
+ * redeem message is processed, and the secret in that message then lets the
+ * seller take the buyer's coins as well. Core develop won't send the secret
+ * with fewer than 4 blocks left (`TradeBacking.hasRedemptionWindow()`).
+ */
+export const MIN_TRADE_TIMEOUT_MINUTES = 60;
+
+/** True when a trade timeout, in minutes, leaves the buyer time to redeem. */
+export const isTimeoutLongEnough = (tradeTimeout: unknown) =>
+  typeof tradeTimeout === "number" && tradeTimeout >= MIN_TRADE_TIMEOUT_MINUTES;
+
+export type HiddenReason = "shortTimeout" | "unchecked" | "unbacked";
+
+/**
+ * Why the order book hides an offer, or null when it shows it. An offer whose
+ * balance or trade timeout isn't known yet stays hidden until it is.
+ */
+export const whyOfferIsHidden = (
+  offer: (OfferAmounts & { tradeTimeout?: unknown }) | null | undefined
+): HiddenReason | null => {
+  const tradeTimeout = offer?.tradeTimeout;
+  if (typeof tradeTimeout === "number" && !isTimeoutLongEnough(tradeTimeout)) {
+    return "shortTimeout";
+  }
+  if (typeof tradeTimeout !== "number" || toUnits(offer?.qortBalance) === null) {
+    return "unchecked";
+  }
+  return isOfferBacked(offer) ? null : "unbacked";
+};
+
 /** An offer as the order book lists it. */
 export interface ListedOffer {
   qortalAtAddress?: string;
@@ -97,7 +132,8 @@ export interface AtData {
 /**
  * Why an offer the user picked can't be bought, judged on data just read
  * from the node, or null when it can be. Follows Core's
- * `TradeBacking.currentOffer()`.
+ * `TradeBacking.currentOffer()`, and refuses a trade timeout under
+ * `MIN_TRADE_TIMEOUT_MINUTES`.
  */
 export const whyOfferCannotBeBought = (
   listed: ListedOffer,
@@ -132,6 +168,11 @@ export const whyOfferCannotBeBought = (
       trade.tradeTimeout !== listed.tradeTimeout)
   ) {
     return "its terms changed";
+  }
+  if (!isTimeoutLongEnough(trade.tradeTimeout)) {
+    return typeof trade.tradeTimeout === "number"
+      ? `its trade timeout is only ${trade.tradeTimeout} minutes (a safe trade needs ${MIN_TRADE_TIMEOUT_MINUTES} or more)`
+      : "its trade timeout is unknown";
   }
   if (!isOfferBacked(trade)) {
     return toUnits(trade.qortBalance) === null

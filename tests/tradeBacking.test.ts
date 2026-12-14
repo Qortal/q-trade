@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import {
   covers,
   isOfferBacked,
+  isTimeoutLongEnough,
+  MIN_TRADE_TIMEOUT_MINUTES,
   toUnits,
   whyOfferCannotBeBought,
+  whyOfferIsHidden,
 } from "../src/utils/tradeBacking.ts";
 
 // LTC offers from Core's /crosschain/tradeoffers on 2026-12-14. Each fake AT
@@ -20,6 +23,7 @@ const FAKE_LTC_OFFERS = [
   qortalAtAddress,
   qortAmount,
   qortBalance: "0.00999959",
+  tradeTimeout: 120,
 }));
 
 // An offer made the usual way: the AT holds the amount plus 0.001 QORT, less
@@ -107,6 +111,55 @@ describe("isOfferBacked", () => {
   });
 });
 
+describe("isTimeoutLongEnough", () => {
+  it("needs a trade timeout of 60 minutes or more", () => {
+    assert.equal(MIN_TRADE_TIMEOUT_MINUTES, 60);
+    // Live offers on 2026-12-14 use 60, 120, 1440 or 10080 minutes.
+    for (const minutes of [60, 120, 1440, 10080]) {
+      assert.equal(isTimeoutLongEnough(minutes), true, String(minutes));
+    }
+    for (const minutes of [59, 30, 5, 1, 0, -60, NaN]) {
+      assert.equal(isTimeoutLongEnough(minutes), false, String(minutes));
+    }
+  });
+
+  it("refuses a timeout that isn't a number", () => {
+    for (const value of [undefined, null, "120", {}]) {
+      assert.equal(isTimeoutLongEnough(value), false, String(value));
+    }
+  });
+});
+
+describe("whyOfferIsHidden", () => {
+  it("shows a backed offer with a long enough timeout", () => {
+    assert.equal(whyOfferIsHidden(BACKED_LTC_OFFER), null);
+    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, tradeTimeout: 10080 }), null);
+  });
+
+  it("hides a backed offer whose timeout is too short", () => {
+    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, tradeTimeout: 59 }), "shortTimeout");
+    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, tradeTimeout: 5 }), "shortTimeout");
+    // A short timeout is known from the websocket, before the balance is.
+    assert.equal(
+      whyOfferIsHidden({ ...BACKED_LTC_OFFER, qortBalance: undefined, tradeTimeout: 5 }),
+      "shortTimeout"
+    );
+  });
+
+  it("hides an offer until its balance and timeout are known", () => {
+    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, qortBalance: undefined }), "unchecked");
+    assert.equal(whyOfferIsHidden({ ...BACKED_LTC_OFFER, tradeTimeout: undefined }), "unchecked");
+    assert.equal(whyOfferIsHidden(null), "unchecked");
+  });
+
+  it("hides the fake LTC offers and offers short only by AT fees", () => {
+    for (const offer of FAKE_LTC_OFFERS) {
+      assert.equal(whyOfferIsHidden(offer), "unbacked", offer.qortalAtAddress);
+    }
+    assert.equal(whyOfferIsHidden({ ...FEE_SHORT_LTC_OFFER, tradeTimeout: 120 }), "unbacked");
+  });
+});
+
 describe("whyOfferCannotBeBought", () => {
   const listed = {
     qortalAtAddress: BACKED_LTC_OFFER.qortalAtAddress,
@@ -151,6 +204,27 @@ describe("whyOfferCannotBeBought", () => {
     assert.equal(
       whyOfferCannotBeBought(listed, { ...BACKED_LTC_OFFER, qortalAtAddress: "AOther" }, at, "LITECOIN"),
       "the node returned a different trade"
+    );
+  });
+
+  it("refuses an offer whose trade timeout is too short", () => {
+    assert.equal(
+      whyOfferCannotBeBought(
+        { ...listed, tradeTimeout: 5 },
+        { ...BACKED_LTC_OFFER, tradeTimeout: 5 },
+        at,
+        "LITECOIN"
+      ),
+      "its trade timeout is only 5 minutes (a safe trade needs 60 or more)"
+    );
+    assert.equal(
+      whyOfferCannotBeBought(
+        { ...listed, tradeTimeout: undefined },
+        { ...BACKED_LTC_OFFER, tradeTimeout: undefined },
+        at,
+        "LITECOIN"
+      ),
+      "its trade timeout is unknown"
     );
   });
 

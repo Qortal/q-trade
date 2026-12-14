@@ -56,9 +56,10 @@ import CloseIcon from "@mui/icons-material/Close";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import moment from "moment";
 import {
-  isOfferBacked,
+  MIN_TRADE_TIMEOUT_MINUTES,
   toUnits,
   whyOfferCannotBeBought,
+  whyOfferIsHidden,
 } from "../../utils/tradeBacking";
 
 const copyToClipboard = (text: string) => {
@@ -168,31 +169,24 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
   const [offerBalances, setOfferBalances] = useState<Record<string, string>>({});
 
   // Show an offer only when its trade AT is known to hold the QORT it offers,
-  // plus the AT fees to lock and redeem the trade (Core's TradeBacking rule).
-  // The offers websocket sends no qortBalance, so an offer stays hidden until
-  // its balance is known: a fake offer's AT holds a fraction of what it
-  // advertises.
-  const offersWithinQortBalance = useMemo(() => {
-    return offers.filter((item) =>
-      isOfferBacked({
+  // plus the AT fees to lock and redeem the trade (Core's TradeBacking rule),
+  // and its trade timeout is at least 60 minutes. The offers websocket sends
+  // no qortBalance, so an offer stays hidden until its balance is known: a
+  // fake offer's AT holds a fraction of what it advertises. Hidden offers are
+  // counted for the note under the grid.
+  const { offersWithinQortBalance, hiddenOffers } = useMemo(() => {
+    const shown: typeof offers = [];
+    const hidden = { shortTimeout: 0, unchecked: 0, unbacked: 0 };
+    for (const item of offers) {
+      const reason = whyOfferIsHidden({
         qortAmount: item?.qortAmount,
         qortBalance: offerBalances[item?.qortalAtAddress] ?? item?.qortBalance,
-      })
-    );
-  }, [offers, offerBalances]);
-
-  // Listed offers the rule above hides, for the note under the grid.
-  const hiddenOffers = useMemo(() => {
-    let unbacked = 0;
-    let unchecked = 0;
-    for (const item of offers) {
-      const qortBalance =
-        offerBalances[item?.qortalAtAddress] ?? item?.qortBalance;
-      if (isOfferBacked({ qortAmount: item?.qortAmount, qortBalance })) continue;
-      if (toUnits(qortBalance) === null) unchecked += 1;
-      else unbacked += 1;
+        tradeTimeout: item?.tradeTimeout,
+      });
+      if (reason) hidden[reason] += 1;
+      else shown.push(item);
     }
-    return { unbacked, unchecked };
+    return { offersWithinQortBalance: shown, hiddenOffers: hidden };
   }, [offers, offerBalances]);
 
   const hiddenOffersNote = [
@@ -200,6 +194,10 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       "1 offer is hidden: its trade AT doesn't hold the QORT it offers.",
     hiddenOffers.unbacked > 1 &&
       `${hiddenOffers.unbacked} offers are hidden: their trade ATs don't hold the QORT they offer.`,
+    hiddenOffers.shortTimeout === 1 &&
+      `1 offer is hidden: its trade timeout is under ${MIN_TRADE_TIMEOUT_MINUTES} minutes, too short for a safe trade.`,
+    hiddenOffers.shortTimeout > 1 &&
+      `${hiddenOffers.shortTimeout} offers are hidden: their trade timeouts are under ${MIN_TRADE_TIMEOUT_MINUTES} minutes, too short for a safe trade.`,
     hiddenOffers.unchecked === 1 &&
       "1 offer is hidden until its balance is checked.",
     hiddenOffers.unchecked > 1 &&
