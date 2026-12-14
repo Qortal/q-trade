@@ -653,15 +653,15 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       }
       const data = read.data;
 
-      setOfferBalances(() => {
-        const balances: Record<string, string> = {};
-        data.forEach((offer: any) => {
-          if (offer?.qortalAtAddress) {
-            balances[offer.qortalAtAddress] = offer.qortBalance;
-          }
-        });
-        return balances;
+      // Merged into the map, so a balance looked up for a websocket offer
+      // that this snapshot doesn't have yet isn't lost.
+      const balances: Record<string, string> = {};
+      data.forEach((offer: any) => {
+        if (offer?.qortalAtAddress) {
+          balances[offer.qortalAtAddress] = offer.qortBalance;
+        }
       });
+      setOfferBalances((prev) => ({ ...prev, ...balances }));
 
       // The REST payload calls the foreign total expectedForeignAmount,
       // while the grid and websocket feed use foreignAmount. It also
