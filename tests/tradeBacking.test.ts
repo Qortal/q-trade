@@ -355,6 +355,25 @@ describe("whyOfferCannotBeBought", () => {
     }
   });
 
+  it("reads the listed foreign amount under either of Core's names", () => {
+    // GET /crosschain/tradeoffers sends expectedForeignAmount only.
+    const { foreignAmount, ...restListed } = listed;
+    const fromRest = { ...restListed, expectedForeignAmount: foreignAmount };
+    assert.equal(
+      whyOfferCannotBeBought(fromRest, ok(BACKED_LTC_OFFER), ok(at), "LITECOIN"),
+      null
+    );
+    assert.equal(
+      whyOfferCannotBeBought(
+        { ...fromRest, expectedForeignAmount: "1.86283181" },
+        ok(BACKED_LTC_OFFER),
+        ok(at),
+        "LITECOIN"
+      ),
+      "its terms changed"
+    );
+  });
+
   it("counts a timeout the listed offer didn't have as a change of terms", () => {
     assert.equal(
       whyOfferCannotBeBought(

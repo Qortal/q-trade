@@ -167,11 +167,16 @@ export const describeHiddenOffers = (
     )
     .join(" ");
 
-/** An offer as the order book lists it. */
+/**
+ * An offer as the order book lists it. The offers websocket calls the foreign
+ * amount `foreignAmount`, and GET /crosschain/tradeoffers
+ * `expectedForeignAmount`.
+ */
 export interface ListedOffer {
   qortalAtAddress?: string;
   qortAmount?: unknown;
   foreignAmount?: unknown;
+  expectedForeignAmount?: unknown;
   tradeTimeout?: number;
 }
 
@@ -252,7 +257,8 @@ export const whyOfferCannotBeBought = (
     foreignAmount === null ||
     foreignAmount <= 0n ||
     qortAmount !== toUnits(listed.qortAmount) ||
-    foreignAmount !== toUnits(listed.foreignAmount) ||
+    foreignAmount !==
+      toUnits(listed.foreignAmount ?? listed.expectedForeignAmount) ||
     trade.tradeTimeout !== listed.tradeTimeout
   ) {
     return "its terms changed";

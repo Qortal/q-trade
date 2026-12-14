@@ -746,7 +746,6 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
         ) {
           balances[atAddress] = String(trade.data.qortBalance);
         }
-        // Rows from the snapshot and the websocket both carry foreignAmount.
         const reason = whyOfferCannotBeBought(offer, trade, at, selectedCoin);
         if (reason) refused.push({ offer, reason });
       })
