@@ -100,7 +100,8 @@ describe("isOfferBacked", () => {
   });
 
   it("needs the fees of two AT rounds on top of the amount", () => {
-    // 2 rounds of 500 steps at 0.00000001 QORT: 0.00001 QORT.
+    // 2 rounds of 500 steps at 0.00000001 QORT: 0.00001 QORT. Written out,
+    // so a change to the fee constants fails here.
     assert.equal(isOfferBacked({ qortAmount: "1.00000000", qortBalance: "1.00001000" }), true);
     assert.equal(isOfferBacked({ qortAmount: "1.00000000", qortBalance: "1.00000999" }), false);
     assert.equal(isOfferBacked({ qortAmount: "1.00000000", qortBalance: "1.00000000" }), false);

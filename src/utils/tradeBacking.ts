@@ -7,14 +7,19 @@
  * An AT that holds less still accepts a buyer, and Core 6.1.9's trade bot then
  * sends the buyer's secret to it, which lets the seller take the buyer's coins.
  *
- * The rule is Core's `TradeBacking.covers()` (develop): the balance must hold
- * the amount plus the fees of one full AT execution round to lock the trade
- * and another to redeem it.
+ * The rule is Core's `TradeBacking.covers()` (develop,
+ * src/main/java/org/qortal/crosschain/TradeBacking.java): the balance must
+ * hold the amount plus the fees of one full AT execution round to lock the
+ * trade and another to redeem it.
  */
 
 import type { NodeRead } from "./nodeFetch";
 
-/** `ciyamAtSettings` in Core's blockchain.json, in units of 0.00000001 QORT. */
+/**
+ * Core's AT fees: `ciyamAtSettings` in src/main/resources/blockchain.json,
+ * "feePerStep": "0.00000001" (here in units of 0.00000001 QORT) and
+ * "maxStepsPerRound": 500, which Core reads as `BlockChain.CiyamAtSettings`.
+ */
 export const AT_FEE_PER_STEP = 1n;
 export const AT_MAX_STEPS_PER_ROUND = 500n;
 
