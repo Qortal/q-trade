@@ -1,0 +1,142 @@
+/**
+ * Checks that a cross-chain trade offer holds the QORT it advertises.
+ *
+ * An offer's `qortAmount` is only what the seller wrote into the trade AT.
+ * What the buyer can actually receive is the AT's own balance, `qortBalance`.
+ * An AT that holds less still accepts a buyer, and Core 6.1.9's trade bot then
+ * sends the buyer's secret to it, which lets the seller take the buyer's coins.
+ *
+ * The rule is Core's `TradeBacking.covers()` (develop): the balance must hold
+ * the amount plus the fees of one full AT execution round to lock the trade
+ * and another to redeem it.
+ */
+
+/** `ciyamAtSettings` in Core's blockchain.json, in units of 0.00000001 QORT. */
+export const AT_FEE_PER_STEP = 1n;
+export const AT_MAX_STEPS_PER_ROUND = 500n;
+
+/** Execution rounds an offer must still pay for: one to lock, one to redeem. */
+export const OFFER_ROUNDS = 2n;
+
+const UNITS_PER_QORT = 100000000n;
+const AMOUNT_PATTERN = /^(\d+)(?:\.(\d{1,8}))?$/;
+
+/**
+ * An amount as Core's API sends it ("12.50000000", or a number) in units of
+ * 0.00000001, or null when it isn't a valid amount.
+ */
+export const toUnits = (value: unknown): bigint | null => {
+  let text: string;
+  if (typeof value === "string") {
+    text = value.trim();
+  } else if (typeof value === "number" && Number.isFinite(value)) {
+    text = value.toFixed(8);
+  } else {
+    return null;
+  }
+  const match = AMOUNT_PATTERN.exec(text);
+  if (!match) return null;
+  const fraction = (match[2] ?? "").padEnd(8, "0");
+  return BigInt(match[1]) * UNITS_PER_QORT + BigInt(fraction);
+};
+
+/** Core's `TradeBacking.covers(balance, payment, rounds)`. */
+export const covers = (
+  balance: bigint,
+  payment: bigint,
+  rounds: bigint
+): boolean =>
+  payment > 0n &&
+  balance >= payment &&
+  rounds > 0n &&
+  (balance - payment) / rounds / AT_MAX_STEPS_PER_ROUND >= AT_FEE_PER_STEP;
+
+export interface OfferAmounts {
+  qortAmount?: unknown;
+  qortBalance?: unknown;
+}
+
+/**
+ * True when the offer's AT holds the QORT it advertises, plus the fees.
+ * An offer whose balance isn't known is not backed.
+ */
+export const isOfferBacked = (offer: OfferAmounts | null | undefined) => {
+  const amount = toUnits(offer?.qortAmount);
+  const balance = toUnits(offer?.qortBalance);
+  return amount !== null && balance !== null && covers(balance, amount, OFFER_ROUNDS);
+};
+
+/** An offer as the order book lists it. */
+export interface ListedOffer {
+  qortalAtAddress?: string;
+  qortAmount?: unknown;
+  foreignAmount?: unknown;
+  tradeTimeout?: number;
+}
+
+/** GET /crosschain/trade/{atAddress} */
+export interface TradeData {
+  qortalAtAddress?: string;
+  foreignBlockchain?: string;
+  mode?: string;
+  qortAmount?: unknown;
+  qortBalance?: unknown;
+  expectedForeignAmount?: unknown;
+  tradeTimeout?: number;
+}
+
+/** GET /at/{atAddress} */
+export interface AtData {
+  ATAddress?: string;
+  assetId?: number;
+  isFinished?: boolean;
+  hadFatalError?: boolean;
+  isFrozen?: boolean;
+}
+
+/**
+ * Why an offer the user picked can't be bought, judged on data just read
+ * from the node, or null when it can be. Follows Core's
+ * `TradeBacking.currentOffer()`.
+ */
+export const whyOfferCannotBeBought = (
+  listed: ListedOffer,
+  trade: TradeData | null | undefined,
+  at: AtData | null | undefined,
+  foreignBlockchain: string
+): string | null => {
+  if (!trade || !at) return "it couldn't be checked on the node";
+  if (
+    !listed?.qortalAtAddress ||
+    trade.qortalAtAddress !== listed.qortalAtAddress ||
+    at.ATAddress !== listed.qortalAtAddress
+  ) {
+    return "the node returned a different trade";
+  }
+  if (trade.foreignBlockchain !== foreignBlockchain) {
+    return "it isn't an offer for this coin";
+  }
+  if (trade.mode !== "OFFERING") return "it is no longer on offer";
+  if (at.assetId !== 0 || at.isFinished || at.hadFatalError || at.isFrozen) {
+    return "its trade AT has stopped";
+  }
+  const qortAmount = toUnits(trade.qortAmount);
+  const foreignAmount = toUnits(trade.expectedForeignAmount);
+  if (
+    qortAmount === null ||
+    foreignAmount === null ||
+    foreignAmount <= 0n ||
+    qortAmount !== toUnits(listed.qortAmount) ||
+    foreignAmount !== toUnits(listed.foreignAmount) ||
+    (listed.tradeTimeout !== undefined &&
+      trade.tradeTimeout !== listed.tradeTimeout)
+  ) {
+    return "its terms changed";
+  }
+  if (!isOfferBacked(trade)) {
+    return toUnits(trade.qortBalance) === null
+      ? "its trade AT's balance is unknown"
+      : `its trade AT holds only ${trade.qortBalance} QORT`;
+  }
+  return null;
+};

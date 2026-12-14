@@ -55,6 +55,11 @@ export const baseLocalHost = window.location.host;
 import CloseIcon from "@mui/icons-material/Close";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import moment from "moment";
+import {
+  isOfferBacked,
+  toUnits,
+  whyOfferCannotBeBought,
+} from "../../utils/tradeBacking";
 
 const copyToClipboard = (text: string) => {
   navigator.clipboard.writeText(text);
@@ -84,6 +89,33 @@ const getForeignAmount = (offer: any): number | null => {
 const getQortAmount = (offer: any): number | null => {
   return toFiniteNumber(offer?.qortAmount);
 };
+
+// Reads a node API path from the node serving the app, then from the public
+// node, like the offers snapshot. Null when neither answers.
+const getFromNode = async (path: string, isUsingGateway: boolean) => {
+  const bases = isUsingGateway
+    ? ["https://appnode.qortal.org"]
+    : ["", "https://appnode.qortal.org"];
+  for (const base of bases) {
+    try {
+      const response = await fetch(`${base}${path}`, { cache: "no-store" });
+      if (response.ok) return await response.json();
+    } catch (error) {
+      // Try the next node.
+    }
+  }
+  return null;
+};
+
+// An order book row as checked before a buy: a websocket offer, or a REST
+// offer with foreignAmount copied from expectedForeignAmount.
+interface OfferRow {
+  qortalAtAddress?: string;
+  qortAmount?: unknown;
+  foreignAmount?: unknown;
+  expectedForeignAmount?: unknown;
+  tradeTimeout?: number;
+}
 
 interface RowData {
   amountQORT: number;
@@ -130,23 +162,51 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     message: messageInfo,
   } = useModal();
 
-  // qortBalance per AT address, sourced from the REST tradeoffers endpoint
-  // (the websocket feed does not include it).
+  // qortBalance per AT address, from the REST tradeoffers endpoint, lookups of
+  // new offers and the check before a buy (the websocket feed does not include
+  // it).
   const [offerBalances, setOfferBalances] = useState<Record<string, string>>({});
 
-  // Hide offers that cannot be filled: the trade's own qortBalance must be
-  // strictly greater than its qortAmount. Offers whose balance is unknown are
-  // kept, so a missing field never blanks the whole grid.
+  // Show an offer only when its trade AT is known to hold the QORT it offers,
+  // plus the AT fees to lock and redeem the trade (Core's TradeBacking rule).
+  // The offers websocket sends no qortBalance, so an offer stays hidden until
+  // its balance is known: a fake offer's AT holds a fraction of what it
+  // advertises.
   const offersWithinQortBalance = useMemo(() => {
-    return offers.filter((item) => {
-      const rawBalance =
-        item?.qortBalance ?? offerBalances[item?.qortalAtAddress];
-      const offerBalance = toFiniteNumber(rawBalance);
-      const offerAmount = toFiniteNumber(item?.qortAmount);
-      if (offerBalance === null || offerAmount === null) return true;
-      return offerBalance > offerAmount;
-    });
+    return offers.filter((item) =>
+      isOfferBacked({
+        qortAmount: item?.qortAmount,
+        qortBalance: offerBalances[item?.qortalAtAddress] ?? item?.qortBalance,
+      })
+    );
   }, [offers, offerBalances]);
+
+  // Listed offers the rule above hides, for the note under the grid.
+  const hiddenOffers = useMemo(() => {
+    let unbacked = 0;
+    let unchecked = 0;
+    for (const item of offers) {
+      const qortBalance =
+        offerBalances[item?.qortalAtAddress] ?? item?.qortBalance;
+      if (isOfferBacked({ qortAmount: item?.qortAmount, qortBalance })) continue;
+      if (toUnits(qortBalance) === null) unchecked += 1;
+      else unbacked += 1;
+    }
+    return { unbacked, unchecked };
+  }, [offers, offerBalances]);
+
+  const hiddenOffersNote = [
+    hiddenOffers.unbacked === 1 &&
+      "1 offer is hidden: its trade AT doesn't hold the QORT it offers.",
+    hiddenOffers.unbacked > 1 &&
+      `${hiddenOffers.unbacked} offers are hidden: their trade ATs don't hold the QORT they offer.`,
+    hiddenOffers.unchecked === 1 &&
+      "1 offer is hidden until its balance is checked.",
+    hiddenOffers.unchecked > 1 &&
+      `${hiddenOffers.unchecked} offers are hidden until their balances are checked.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const offersWithoutOngoing = useMemo(() => {
     return offersWithinQortBalance.filter(
@@ -514,15 +574,31 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
           byAddress.set(trade.qortalAtAddress, trade);
         }
       }
+      const unchecked: string[] = [];
       for (const trade of JSON.parse(e.data) || []) {
         if (trade?.foreignBlockchain === selectedCoin) {
+          if (trade?.mode !== "OFFERING") {
+            // Taken, cancelled or finished (the first message includes
+            // finished trades): no longer on offer.
+            byAddress.delete(trade.qortalAtAddress);
+            continue;
+          }
           const existing = byAddress.get(trade.qortalAtAddress);
           byAddress.set(trade.qortalAtAddress, { ...existing, ...trade });
+          if (existing?.qortBalance === undefined) {
+            unchecked.push(trade.qortalAtAddress);
+          }
         }
       }
       offeringTrades.current = Array.from(byAddress.values());
       restarted = false;
       processOffersWithPresence();
+      // A new offer arrives without its balance and stays hidden until it has
+      // one, so look it up. A big batch, like the first message, waits for the
+      // REST snapshot instead.
+      if (unchecked.length > 0 && unchecked.length <= 10) {
+        lookUpOfferBalances(unchecked);
+      }
     };
     socketRef.current.onclose = (event) => {
       clearTimeout(socketTimeout);
@@ -654,6 +730,70 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
     }, 0);
   }, [selectedOffers]);
 
+  // Reads the balance of offers that arrived on the websocket, so a new offer
+  // shows as soon as its AT is known to hold what it offers.
+  const lookUpOfferBalances = async (atAddresses: string[]) => {
+    const found: Record<string, string> = {};
+    await Promise.all(
+      atAddresses.map(async (atAddress) => {
+        const trade = await getFromNode(
+          `/crosschain/trade/${encodeURIComponent(atAddress)}`,
+          isUsingGateway
+        );
+        if (
+          trade?.qortalAtAddress === atAddress &&
+          toUnits(trade?.qortBalance) !== null
+        ) {
+          found[atAddress] = trade.qortBalance;
+        }
+      })
+    );
+    if (Object.keys(found).length > 0) {
+      setOfferBalances((prev) => ({ ...prev, ...found }));
+    }
+  };
+
+  // Reads every offer again right before buying, as Core's
+  // TradeBacking.currentOffer() does: an offer can be taken, changed or
+  // underfunded after the list was loaded. Returns the offers that can't be
+  // bought, with the reason.
+  const checkOffersBeforeBuy = async (offersToBuy: OfferRow[]) => {
+    const balances: Record<string, string> = {};
+    const refused: { offer: OfferRow; reason: string }[] = [];
+    await Promise.all(
+      offersToBuy.map(async (offer) => {
+        const atAddress = offer?.qortalAtAddress;
+        const path = encodeURIComponent(atAddress);
+        const [trade, at] = await Promise.all([
+          getFromNode(`/crosschain/trade/${path}`, isUsingGateway),
+          getFromNode(`/at/${path}`, isUsingGateway),
+        ]);
+        if (
+          trade?.qortalAtAddress === atAddress &&
+          toUnits(trade?.qortBalance) !== null
+        ) {
+          balances[atAddress] = trade.qortBalance;
+        }
+        const reason = whyOfferCannotBeBought(
+          {
+            qortalAtAddress: atAddress,
+            qortAmount: offer?.qortAmount,
+            foreignAmount: offer?.foreignAmount ?? offer?.expectedForeignAmount,
+            tradeTimeout: offer?.tradeTimeout,
+          },
+          trade,
+          at,
+          selectedCoin
+        );
+        if (reason) refused.push({ offer, reason });
+      })
+    );
+    if (Object.keys(balances).length > 0) {
+      setOfferBalances((prev) => ({ ...prev, ...balances }));
+    }
+    return refused;
+  };
+
   const buyOrder = async () => {
     try {
       if (+foreignCoinBalance < +selectedTotalLTC.toFixed(4)) {
@@ -675,6 +815,32 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
       //   message: "Attempting to submit buy order. Please wait..."
       // })
       const listOfATs = selectedOffers;
+      const refusedOffers = await checkOffersBeforeBuy(listOfATs);
+      if (refusedOffers.length > 0) {
+        // Take them off the list until the next snapshot, and buy nothing.
+        const refusedAts = new Set(
+          refusedOffers.map(({ offer }) => offer?.qortalAtAddress)
+        );
+        offeringTrades.current = (offeringTrades.current || []).filter(
+          (trade) => !refusedAts.has(trade?.qortalAtAddress)
+        );
+        processOffersWithPresence();
+        setIsShowBuyInProgress({
+          status: "error",
+          message: [
+            `Nothing was bought. ${
+              refusedOffers.length === 1 ? "This offer" : "These offers"
+            } can't be bought:`,
+            ...refusedOffers.map(
+              ({ offer, reason }) =>
+                `${getQortAmount(offer)} QORT for ${getForeignAmount(
+                  offer
+                )} ${getCoinLabel()}: ${reason}.`
+            ),
+          ].join("\n"),
+        });
+        return;
+      }
       const response = await qortalRequestWithTimeout(
         {
           action: "CREATE_TRADE_BUY_ORDER",
@@ -839,6 +1005,11 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
 
       )} */}
       </div>
+      {hiddenOffersNote && (
+        <Typography sx={{ fontSize: "14px", color: "gray", marginTop: "8px" }}>
+          {hiddenOffersNote}
+        </Typography>
+      )}
       <div
         style={{
           height: "120px",
@@ -992,7 +1163,9 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
                   {` Failed to submit buy order.`}
                 </Typography>
                 <Spacer height="20px" />
-                <Typography>{isShowBuyInProgress?.message}</Typography>
+                <Typography sx={{ whiteSpace: "pre-line" }}>
+                  {isShowBuyInProgress?.message}
+                </Typography>
               </Box>
             )}
             {isShowBuyInProgress?.status === "success" && (
