@@ -388,6 +388,10 @@ describe("whyOfferCannotBeBought", () => {
   });
 
   it("refuses an empty foreignAmount instead of reading expectedForeignAmount", () => {
+    // The refusal is what matters here; its reason is approximate. An amount
+    // that can't be read can't be compared with the node's, so it is refused
+    // as if it had changed. Core sends every amount as a string such as
+    // "1.86283180" (its AmountTypeAdapter), so only a malformed row gets here.
     assert.equal(
       whyOfferCannotBeBought(
         { ...listed, foreignAmount: "", expectedForeignAmount: listed.foreignAmount },
