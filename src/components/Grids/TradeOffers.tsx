@@ -86,6 +86,13 @@ const toFiniteNumber = (value: unknown): number | null => {
 
 // The websocket feed sends `foreignAmount`; the REST endpoint sends
 // `expectedForeignAmount`. Resolve whichever is present.
+//
+// It feeds the grid, the dialogs and the selected total that is compared with
+// the coin balance, so it is lenient: it takes the first name that holds a
+// number, Core's deprecated duplicates included. It is deliberately not
+// listedForeignAmount(), which the check before a buy uses: that one never
+// passes over a foreignAmount that is there, so a bad one refuses the buy
+// instead of being swapped for another field.
 const getForeignAmount = (offer: any): number | null => {
   return (
     toFiniteNumber(offer?.foreignAmount) ??
