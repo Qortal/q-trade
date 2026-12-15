@@ -233,10 +233,11 @@ export const whyOfferCannotBeBought = (
   foreignBlockchain: string
 ): string | null => {
   // Core answers both reads from `ATRepository.fromATAddress()`, so either one
-  // saying the AT doesn't exist means the node has no AT at this address. A
-  // stopped AT is still found, and gets its own reason below.
+  // saying the AT doesn't exist means the node has no AT at this address: there
+  // is none, or the node hasn't caught up. A stopped AT is still found, and
+  // gets its own reason below.
   if (tradeRead.status === "notFound" || atRead.status === "notFound") {
-    return "its trade AT doesn't exist on the node";
+    return "the node doesn't know its trade AT";
   }
   if (tradeRead.status !== "ok" || atRead.status !== "ok") {
     return "it couldn't be checked on the node";

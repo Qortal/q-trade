@@ -277,7 +277,7 @@ describe("whyOfferCannotBeBought", () => {
     ] as const) {
       assert.equal(
         whyOfferCannotBeBought(listed, trade, atRead, "LITECOIN"),
-        "its trade AT doesn't exist on the node"
+        "the node doesn't know its trade AT"
       );
     }
   });
