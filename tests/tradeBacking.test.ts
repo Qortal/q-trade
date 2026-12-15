@@ -362,6 +362,8 @@ describe("whyOfferCannotBeBought", () => {
       "1.86283180"
     );
     assert.equal(listedForeignAmount({ expectedForeignAmount: "1.86283180" }), "1.86283180");
+    // ?? keeps a foreignAmount that is there but empty, where || would swap it.
+    assert.equal(listedForeignAmount({ foreignAmount: "", expectedForeignAmount: "9" }), "");
     assert.equal(listedForeignAmount({}), undefined);
     assert.equal(listedForeignAmount(null), undefined);
   });
@@ -377,6 +379,18 @@ describe("whyOfferCannotBeBought", () => {
     assert.equal(
       whyOfferCannotBeBought(
         { ...fromRest, expectedForeignAmount: "1.86283181" },
+        ok(BACKED_LTC_OFFER),
+        ok(at),
+        "LITECOIN"
+      ),
+      "its terms changed"
+    );
+  });
+
+  it("refuses an empty foreignAmount instead of reading expectedForeignAmount", () => {
+    assert.equal(
+      whyOfferCannotBeBought(
+        { ...listed, foreignAmount: "", expectedForeignAmount: listed.foreignAmount },
         ok(BACKED_LTC_OFFER),
         ok(at),
         "LITECOIN"
