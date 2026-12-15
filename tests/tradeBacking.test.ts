@@ -5,6 +5,7 @@ import {
   describeHiddenOffers,
   isOfferBacked,
   isTimeoutLongEnough,
+  listedForeignAmount,
   MIN_TRADE_TIMEOUT_MINUTES,
   toUnits,
   whyOfferCannotBeBought,
@@ -353,6 +354,16 @@ describe("whyOfferCannotBeBought", () => {
         JSON.stringify(change)
       );
     }
+  });
+
+  it("prefers foreignAmount to expectedForeignAmount", () => {
+    assert.equal(
+      listedForeignAmount({ foreignAmount: "1.86283180", expectedForeignAmount: "9" }),
+      "1.86283180"
+    );
+    assert.equal(listedForeignAmount({ expectedForeignAmount: "1.86283180" }), "1.86283180");
+    assert.equal(listedForeignAmount({}), undefined);
+    assert.equal(listedForeignAmount(null), undefined);
   });
 
   it("reads the listed foreign amount under either of Core's names", () => {

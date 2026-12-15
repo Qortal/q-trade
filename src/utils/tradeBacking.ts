@@ -180,6 +180,14 @@ export interface ListedOffer {
   tradeTimeout?: number;
 }
 
+/**
+ * A listed offer's foreign amount under either of Core's names:
+ * `foreignAmount` when it has one, else `expectedForeignAmount`.
+ */
+export const listedForeignAmount = (
+  offer: ListedOffer | null | undefined
+): unknown => offer?.foreignAmount ?? offer?.expectedForeignAmount;
+
 /** GET /crosschain/trade/{atAddress} */
 export interface TradeData {
   qortalAtAddress?: string;
@@ -257,8 +265,7 @@ export const whyOfferCannotBeBought = (
     foreignAmount === null ||
     foreignAmount <= 0n ||
     qortAmount !== toUnits(listed.qortAmount) ||
-    foreignAmount !==
-      toUnits(listed.foreignAmount ?? listed.expectedForeignAmount) ||
+    foreignAmount !== toUnits(listedForeignAmount(listed)) ||
     trade.tradeTimeout !== listed.tradeTimeout
   ) {
     return "its terms changed";

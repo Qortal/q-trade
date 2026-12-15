@@ -57,6 +57,7 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import moment from "moment";
 import {
   describeHiddenOffers,
+  listedForeignAmount,
   toUnits,
   whyOfferCannotBeBought,
   whyOfferIsHidden,
@@ -671,8 +672,7 @@ export const TradeOffers: React.FC<any> = ({ foreignCoinBalance }: any) => {
         .filter((offer: any) => offer?.foreignBlockchain === selectedCoin)
         .map((offer: any) => ({
           ...offer,
-          foreignAmount:
-            offer?.foreignAmount ?? offer?.expectedForeignAmount,
+          foreignAmount: listedForeignAmount(offer),
           tradePresenceExpiry:
             offer?.tradePresenceExpiry ?? offer?.creatorPresenceExpiry,
         }));
